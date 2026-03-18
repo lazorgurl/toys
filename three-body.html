@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Three-Body Gravity</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #000; overflow: hidden; font-family: 'Courier New', monospace; }
+  canvas { display: block; }
+  #ui {
+    position: fixed; top: 20px; left: 20px; color: rgba(255,255,255,0.5);
+    font-size: 12px; letter-spacing: 1px; user-select: none; z-index: 10;
+  }
+  #ui h1 { font-size: 14px; font-weight: 400; margin-bottom: 6px; color: rgba(255,255,255,0.7); }
+  #controls {
+    position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+    color: rgba(255,255,255,0.35); font-size: 11px; letter-spacing: 1px;
+    user-select: none; z-index: 10;
+  }
+</style>
+</head>
+<body>
+<div id="ui">
+  <h1>THREE-BODY PROBLEM</h1>
+  <div id="time">t = 0.000</div>
+</div>
+<div id="controls">SCROLL TO ZOOM · DRAG TO ORBIT · SPACE TO PAUSE · R TO RESET</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+// --- Setup ---
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.2;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 1000);
+camera.position.set(0, 0, 4.5);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.05;
+controls.minDistance = 1;
+controls.maxDistance = 20;
+
+// --- Figure-8 orbit initial conditions (Chenciner & Montgomery, 2000) ---
+// Equal masses, periodic solution in the plane
+const G = 1;
+const TRAIL_LENGTH = 600;
+const DT = 0.002;
+const STEPS_PER_FRAME = 8;
+
+const colors = [
+  new THREE.Color(0.4, 0.7, 1.0),   // cool blue
+  new THREE.Color(1.0, 0.45, 0.3),   // warm coral
+  new THREE.Color(0.4, 1.0, 0.6),    // soft green
+];
+
+function createInitialState() {
+  // Figure-8 solution initial conditions
+  const p1 = { x: 0.97000436, y: -0.24308753, z: 0 };
+  const p3 = { x: -0.97000436, y: 0.24308753, z: 0 };
+  const p2 = { x: 0, y: 0, z: 0 };
+
+  const v3 = { x: 0.93240737 / 2, y: 0.86473146 / 2, z: 0 };
+  const v1 = { x: 0.93240737 / 2, y: 0.86473146 / 2, z: 0 };
+  const v2 = { x: -0.93240737, y: -0.86473146, z: 0 };
+
+  return {
+    bodies: [
+      { mass: 1, pos: { ...p1 }, vel: { ...v1 } },
+      { mass: 1, pos: { ...p2 }, vel: { ...v2 } },
+      { mass: 1, pos: { ...p3 }, vel: { ...v3 } },
+    ],
+    time: 0
+  };
+}
+
+let state = createInitialState();
+let paused = false;
+
+// --- Simulation (Velocity Verlet) ---
+function computeAccelerations(bodies) {
+  const acc = bodies.map(() => ({ x: 0, y: 0, z: 0 }));
+  const softening = 1e-4;
+  for (let i = 0; i < bodies.length; i++) {
+    for (let j = i + 1; j < bodies.length; j++) {
+      const dx = bodies[j].pos.x - bodies[i].pos.x;
+      const dy = bodies[j].pos.y - bodies[i].pos.y;
+      const dz = bodies[j].pos.z - bodies[i].pos.z;
+      const r2 = dx * dx + dy * dy + dz * dz + softening;
+      const r = Math.sqrt(r2);
+      const f = G / (r2 * r);
+
+      acc[i].x += f * bodies[j].mass * dx;
+      acc[i].y += f * bodies[j].mass * dy;
+      acc[i].z += f * bodies[j].mass * dz;
+      acc[j].x -= f * bodies[i].mass * dx;
+      acc[j].y -= f * bodies[i].mass * dy;
+      acc[j].z -= f * bodies[i].mass * dz;
+    }
+  }
+  return acc;
+}
+
+function step(bodies, dt) {
+  const acc = computeAccelerations(bodies);
+
+  // Half-step velocity + full-step position
+  for (let i = 0; i < bodies.length; i++) {
+    bodies[i].vel.x += 0.5 * dt * acc[i].x;
+    bodies[i].vel.y += 0.5 * dt * acc[i].y;
+    bodies[i].vel.z += 0.5 * dt * acc[i].z;
+    bodies[i].pos.x += dt * bodies[i].vel.x;
+    bodies[i].pos.y += dt * bodies[i].vel.y;
+    bodies[i].pos.z += dt * bodies[i].vel.z;
+  }
+
+  // Recompute accelerations at new positions
+  const acc2 = computeAccelerations(bodies);
+
+  // Half-step velocity correction
+  for (let i = 0; i < bodies.length; i++) {
+    bodies[i].vel.x += 0.5 * dt * acc2[i].x;
+    bodies[i].vel.y += 0.5 * dt * acc2[i].y;
+    bodies[i].vel.z += 0.5 * dt * acc2[i].z;
+  }
+}
+
+// --- Scene objects ---
+
+// Subtle starfield
+const starsGeo = new THREE.BufferGeometry();
+const starVerts = [];
+for (let i = 0; i < 2000; i++) {
+  const r = 50 + Math.random() * 150;
+  const theta = Math.random() * Math.PI * 2;
+  const phi = Math.acos(2 * Math.random() - 1);
+  starVerts.push(r * Math.sin(phi) * Math.cos(theta), r * Math.sin(phi) * Math.sin(theta), r * Math.cos(phi));
+}
+starsGeo.setAttribute('position', new THREE.Float32BufferAttribute(starVerts, 3));
+const starsMat = new THREE.PointsMaterial({ color: 0xffffff, size: 0.15, transparent: true, opacity: 0.4 });
+scene.add(new THREE.Points(starsGeo, starsMat));
+
+// Body meshes with glow
+const bodyMeshes = [];
+const glowMeshes = [];
+
+for (let i = 0; i < 3; i++) {
+  // Core sphere
+  const geo = new THREE.SphereGeometry(0.04, 32, 32);
+  const mat = new THREE.MeshBasicMaterial({ color: colors[i] });
+  const mesh = new THREE.Mesh(geo, mat);
+  scene.add(mesh);
+  bodyMeshes.push(mesh);
+
+  // Glow sprite
+  const canvas = document.createElement('canvas');
+  canvas.width = 128; canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  const grad = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+  grad.addColorStop(0, `rgba(${colors[i].r * 255 | 0},${colors[i].g * 255 | 0},${colors[i].b * 255 | 0},0.6)`);
+  grad.addColorStop(0.3, `rgba(${colors[i].r * 255 | 0},${colors[i].g * 255 | 0},${colors[i].b * 255 | 0},0.15)`);
+  grad.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 128, 128);
+  const tex = new THREE.CanvasTexture(canvas);
+  const spriteMat = new THREE.SpriteMaterial({ map: tex, transparent: true, blending: THREE.AdditiveBlending });
+  const sprite = new THREE.Sprite(spriteMat);
+  sprite.scale.set(0.5, 0.5, 1);
+  scene.add(sprite);
+  glowMeshes.push(sprite);
+}
+
+// Trails using BufferGeometry lines
+const trails = [];
+const trailPositions = [];
+
+for (let i = 0; i < 3; i++) {
+  const positions = new Float32Array(TRAIL_LENGTH * 3);
+  const alphas = new Float32Array(TRAIL_LENGTH);
+  trailPositions.push({ positions, head: 0, count: 0 });
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('alpha', new THREE.BufferAttribute(alphas, 1));
+
+  const mat = new THREE.ShaderMaterial({
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    uniforms: {
+      uColor: { value: colors[i] },
+    },
+    vertexShader: `
+      attribute float alpha;
+      varying float vAlpha;
+      void main() {
+        vAlpha = alpha;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uColor;
+      varying float vAlpha;
+      void main() {
+        gl_FragColor = vec4(uColor, vAlpha * 0.6);
+      }
+    `,
+  });
+
+  const line = new THREE.Line(geo, mat);
+  scene.add(line);
+  trails.push(line);
+}
+
+function pushTrailPoint(i, x, y, z) {
+  const tp = trailPositions[i];
+  const idx = tp.head * 3;
+  tp.positions[idx] = x;
+  tp.positions[idx + 1] = y;
+  tp.positions[idx + 2] = z;
+  tp.head = (tp.head + 1) % TRAIL_LENGTH;
+  if (tp.count < TRAIL_LENGTH) tp.count++;
+}
+
+function updateTrailGeometry(i) {
+  const tp = trailPositions[i];
+  const geo = trails[i].geometry;
+  const posAttr = geo.getAttribute('position');
+  const alphaAttr = geo.getAttribute('alpha');
+
+  // Rebuild ordered arrays for drawing
+  const ordered = new Float32Array(tp.count * 3);
+  const orderedAlpha = new Float32Array(tp.count);
+  const start = (tp.head - tp.count + TRAIL_LENGTH) % TRAIL_LENGTH;
+
+  for (let j = 0; j < tp.count; j++) {
+    const srcIdx = ((start + j) % TRAIL_LENGTH) * 3;
+    ordered[j * 3] = tp.positions[srcIdx];
+    ordered[j * 3 + 1] = tp.positions[srcIdx + 1];
+    ordered[j * 3 + 2] = tp.positions[srcIdx + 2];
+    orderedAlpha[j] = j / tp.count; // 0 = oldest (faded), 1 = newest
+  }
+
+  posAttr.array.set(ordered);
+  alphaAttr.array.set(orderedAlpha);
+  posAttr.needsUpdate = true;
+  alphaAttr.needsUpdate = true;
+  geo.setDrawRange(0, tp.count);
+}
+
+// --- Input ---
+const timeEl = document.getElementById('time');
+
+document.addEventListener('keydown', (e) => {
+  if (e.code === 'Space') { e.preventDefault(); paused = !paused; }
+  if (e.code === 'KeyR') {
+    state = createInitialState();
+    for (let i = 0; i < 3; i++) {
+      trailPositions[i].head = 0;
+      trailPositions[i].count = 0;
+    }
+  }
+});
+
+// --- Resize ---
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// --- Animation loop ---
+let frameCount = 0;
+
+function animate() {
+  requestAnimationFrame(animate);
+
+  if (!paused) {
+    for (let s = 0; s < STEPS_PER_FRAME; s++) {
+      step(state.bodies, DT);
+      state.time += DT;
+    }
+    frameCount++;
+
+    // Record trail every 2 frames for performance
+    if (frameCount % 2 === 0) {
+      for (let i = 0; i < 3; i++) {
+        const b = state.bodies[i];
+        pushTrailPoint(i, b.pos.x, b.pos.y, b.pos.z);
+      }
+    }
+  }
+
+  // Update visuals
+  for (let i = 0; i < 3; i++) {
+    const b = state.bodies[i];
+    bodyMeshes[i].position.set(b.pos.x, b.pos.y, b.pos.z);
+    glowMeshes[i].position.set(b.pos.x, b.pos.y, b.pos.z);
+    updateTrailGeometry(i);
+  }
+
+  timeEl.textContent = `t = ${state.time.toFixed(3)}`;
+  controls.update();
+  renderer.render(scene, camera);
+}
+
+animate();
+</script>
+</body>
+</html>
